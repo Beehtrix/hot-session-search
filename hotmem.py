@@ -37,7 +37,8 @@ DEFAULT_ROOTS = [
     ('codex', HOME / '.codex' / 'sessions'),
     ('gemini', HOME / '.gemini' / 'tmp'),
 ]
-MAX_TEXT = 4000
+MAX_TEXT = 4000        # one index row holds at most this many characters
+MAX_CHUNKS = 10        # a message longer than MAX_TEXT * MAX_CHUNKS is cut there (see README, Honest limits)
 SECRET_RE = re.compile(r'(sk-[A-Za-z0-9_-]{16,}|ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16}'
                        r'|xox[bp]-[A-Za-z0-9-]{10,}|AIza[0-9A-Za-z_-]{30,})')
 SKIP_ROLES = {'system', 'developer', 'tool'}
@@ -132,6 +133,22 @@ def _iter_objects(path):
                     yield m
 
 
+def _chunks(text):
+    """Split one long message into rows of at most MAX_TEXT characters, cut at a newline or space so
+    words stay whole. Everything past MAX_TEXT * MAX_CHUNKS is dropped."""
+    out = []
+    while text and len(out) < MAX_CHUNKS:
+        if len(text) <= MAX_TEXT:
+            out.append(text)
+            break
+        cut = max(text.rfind('\n', 0, MAX_TEXT + 1), text.rfind(' ', 0, MAX_TEXT + 1))
+        if cut < MAX_TEXT // 2:                              # no good break point: hard cut
+            cut = MAX_TEXT
+        out.append(text[:cut].rstrip())
+        text = text[cut:].lstrip()
+    return out
+
+
 def parse(path):
     out, title, session = [], '', ''
     for o in _iter_objects(path):
@@ -146,10 +163,11 @@ def parse(path):
             continue
         if text.lstrip().startswith(NOISE_PREFIXES):          # injected instructions, not the human
             continue
-        text = SECRET_RE.sub('[secret]', text.strip())[:MAX_TEXT]
+        text = SECRET_RE.sub('[secret]', text.strip())         # mask before splitting: a key cannot straddle a cut
         if role == 'user' and not title and not text.startswith('<'):
             title = text.splitlines()[0][:120]
-        out.append((role, text, ts))
+        for chunk in _chunks(text):
+            out.append((role, chunk, ts))
     return session or path.stem, title, out
 
 

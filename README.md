@@ -83,6 +83,7 @@ python3 hotmem.py ingest && python3 hotmem.py stats
 ## Honest limits
 
 - Keyword search with crude word-form matching (long words are matched by their first 5 letters, which helps Russian and other inflected languages). It is not semantic search.
+- A message longer than 4000 characters is indexed as several rows (cut at a newline or space), up to 10 rows per message. Text past 40000 characters of a single message is not indexed.
 - "Nothing found" means nothing in the indexed folders in the window, not that it never happened.
 - The index stays on your disk. Obvious API keys are masked on ingest, but transcripts can contain private data: do not commit `hotmem.db`.
 - Remove it: delete the folder, the cron line and `~/.hotmem`.
