@@ -41,6 +41,7 @@ MAX_TEXT = 4000        # one index row holds at most this many characters
 MAX_CHUNKS = 10        # a message longer than MAX_TEXT * MAX_CHUNKS is cut there (see README, Honest limits)
 SECRET_RE = re.compile(r'(sk-[A-Za-z0-9_-]{16,}|ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16}'
                        r'|xox[bp]-[A-Za-z0-9-]{10,}|AIza[0-9A-Za-z_-]{30,})')
+INDEX_VERSION = '2'      # bump when parse() changes what is stored, so existing indexes are rebuilt
 SKIP_ROLES = {'system', 'developer', 'tool'}
 NOISE_PREFIXES = ('# AGENTS.md instructions', '<environment_context', '<user_instructions', '<permissions',
                   '<system-reminder', '<command-name>', '<local-command', 'Caveat: The messages below')
@@ -187,6 +188,8 @@ def ingest(quiet=False):
     t0, cutoff = time.time(), time.time() - DAYS * 86400
     con = connect()
     try:
+        ver = con.execute("SELECT value FROM meta WHERE key='index_version'").fetchone()
+        stale = ver is None or ver[0] != INDEX_VERSION       # indexed by an older parse(): re-read every file
         known = {p: (m, s) for p, m, s in con.execute('SELECT path, mtime, size FROM files')}
         seen, changed = set(), 0
         for source, root in roots():
@@ -200,7 +203,7 @@ def ingest(quiet=False):
                     continue
                 key = str(path)
                 seen.add(key)
-                if known.get(key) == (st.st_mtime, st.st_size):
+                if not stale and known.get(key) == (st.st_mtime, st.st_size):
                     continue
                 session, title, msgs = parse(path)
                 _drop(con, key)
@@ -214,6 +217,7 @@ def ingest(quiet=False):
             _drop(con, key)
             con.execute('DELETE FROM files WHERE path=?', (key,))
         con.execute("INSERT OR REPLACE INTO meta VALUES('last_ingest', ?)", (str(time.time()),))
+        con.execute("INSERT OR REPLACE INTO meta VALUES('index_version', ?)", (INDEX_VERSION,))
         con.commit()
         if not quiet:
             print('ok: %d files in window, %d re-indexed, %.1fs' % (len(seen), changed, time.time() - t0))
@@ -251,10 +255,15 @@ def search(q, n=8):
         fq = _fts_query(q)
         if not fq:
             return [], last and float(last[0])
-        rows = con.execute('''SELECT r.path, r.source, r.session, r.ts, r.title, bm25(fts) AS s,
-                                     snippet(fts, 0, '«', '»', '…', 14)
-                              FROM fts JOIN rows r ON r.rid = fts.rowid
-                              WHERE fts MATCH ? ORDER BY s LIMIT 400''', (fq,)).fetchall()
+        # at most 10 rows per session (the ranking below counts no more hits than that), so a session with many
+        # long, chunked messages cannot fill the candidate limit and push other sessions out
+        rows = con.execute('''SELECT path, source, session, ts, title, s, snip FROM (
+                                SELECT path, source, session, ts, title, s, snip,
+                                       ROW_NUMBER() OVER (PARTITION BY session ORDER BY s) AS n
+                                FROM (SELECT r.path AS path, r.source AS source, r.session AS session, r.ts AS ts,
+                                             r.title AS title, bm25(fts) AS s, snippet(fts, 0, '«', '»', '…', 14) AS snip
+                                      FROM fts JOIN rows r ON r.rid = fts.rowid WHERE fts MATCH ?))
+                              WHERE n <= 10 ORDER BY s LIMIT 400''', (fq,)).fetchall()
     finally:
         con.close()
     best, now = {}, time.time()

@@ -79,5 +79,34 @@ class TestLongMessages(HotmemCase):
         self.assertIn('short.jsonl', out)
 
 
+class TestUpgradeAndCrowding(HotmemCase):
+    def test_index_built_before_chunking_is_rebuilt(self):
+        text = 'Use helm. ' + 'filler word ' * 400 + 'the zanzibar marker is at the tail'
+        self.write_session('long', [('user', 'how do I deploy'), ('assistant', text)])
+        self.run_cli('ingest')
+        # pretend the index was built by the truncating version: stale rows, no index_version
+        import sqlite3
+        con = sqlite3.connect(self.env['HOTMEM_DB'])
+        con.execute("DELETE FROM meta WHERE key='index_version'")
+        con.execute("DELETE FROM fts WHERE rowid IN (SELECT rid FROM rows)")
+        con.execute("DELETE FROM rows")
+        con.execute("INSERT INTO rows(rid, path, source, session, role, ts, title) SELECT 1, path, source, 'long', 'assistant', '', '' FROM files")
+        con.execute("INSERT INTO fts(rowid, text) VALUES(1, 'Use helm.')")
+        con.commit()
+        con.close()
+        self.assertNotIn('long.jsonl', self.run_cli('search', 'zanzibar'))
+        self.run_cli('ingest')                       # file is unchanged, but the index is old
+        self.assertIn('long.jsonl', self.run_cli('search', 'zanzibar'))
+
+    def test_one_session_with_many_chunks_does_not_hide_others(self):
+        big = ' '.join(['quokka'] * 3000)             # 18000 chars -> 5 chunks per message, all matching
+        self.write_session('big', [('assistant', big)] * 100)
+        self.write_session('small', [('assistant', 'one short quokka note')])
+        self.run_cli('ingest')
+        out = self.run_cli('search', 'quokka')
+        self.assertIn('small.jsonl', out)
+        self.assertIn('big.jsonl', out)
+
+
 if __name__ == '__main__':
     unittest.main()
