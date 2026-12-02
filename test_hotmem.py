@@ -107,6 +107,19 @@ class TestUpgradeAndCrowding(HotmemCase):
         self.assertIn('small.jsonl', out)
         self.assertIn('big.jsonl', out)
 
+    def test_cap_keeps_the_best_age_decayed_hit_of_a_session(self):
+        import time
+        old = time.strftime('%Y-%m-%dT%H:%M:%S', time.localtime(time.time() - 13 * 86400))
+        new = time.strftime('%Y-%m-%dT%H:%M:%S', time.localtime())
+        lines = [json.dumps({'type': 'assistant', 'sessionId': 's', 'timestamp': old,
+                             'message': {'role': 'assistant', 'content': 'quokka ' * 30}}) for _ in range(10)]
+        lines.append(json.dumps({'type': 'assistant', 'sessionId': 's', 'timestamp': new,
+                                 'message': {'role': 'assistant',
+                                             'content': 'quokka recent details ' + 'filler ' * 40}}))
+        (self.sessions / 's.jsonl').write_text('\n'.join(lines) + '\n', encoding='utf-8')
+        self.run_cli('ingest')
+        self.assertIn('recent details', self.run_cli('search', 'quokka'))
+
 
 if __name__ == '__main__':
     unittest.main()

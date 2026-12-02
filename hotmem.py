@@ -255,29 +255,35 @@ def search(q, n=8):
         fq = _fts_query(q)
         if not fq:
             return [], last and float(last[0])
-        # at most 10 rows per session (the ranking below counts no more hits than that), so a session with many
-        # long, chunked messages cannot fill the candidate limit and push other sessions out
-        rows = con.execute('''SELECT path, source, session, ts, title, s, snip FROM (
-                                SELECT path, source, session, ts, title, s, snip,
-                                       ROW_NUMBER() OVER (PARTITION BY session ORDER BY s) AS n
-                                FROM (SELECT r.path AS path, r.source AS source, r.session AS session, r.ts AS ts,
-                                             r.title AS title, bm25(fts) AS s, snippet(fts, 0, '«', '»', '…', 14) AS snip
-                                      FROM fts JOIN rows r ON r.rid = fts.rowid WHERE fts MATCH ?))
-                              WHERE n <= 10 ORDER BY s LIMIT 400''', (fq,)).fetchall()
+        # no snippet() here: it is costly, so it runs below only for the one row kept per session
+        cand = con.execute('''SELECT r.rid, r.path, r.source, r.session, r.ts, r.title, bm25(fts)
+                              FROM fts JOIN rows r ON r.rid = fts.rowid WHERE fts MATCH ?''', (fq,)).fetchall()
+        now = time.time()
+        scored = []
+        for rid, path, source, session, ts, title, s in cand:
+            scored.append((-s / (1 + _age_days(ts, path, now) / 7.0),     # relevance, gently decayed by age
+                           rid, path, source, session, ts, title))
+        scored.sort(key=lambda c: c[0], reverse=True)
+        # at most 10 rows per session (the ranking counts no more hits than that), chosen after the age decay, so a
+        # session with many long, chunked messages cannot fill the candidate limit and push other sessions out
+        best, per = {}, {}
+        for score, rid, path, source, session, ts, title in scored:
+            if len(per) and sum(per.values()) >= 400:
+                break
+            if per.get(session, 0) >= 10:
+                continue
+            per[session] = per.get(session, 0) + 1
+            b = best.get(session)
+            if b is None:
+                best[session] = {'score': score, 'hits': 1, 'path': path, 'source': source, 'ts': ts,
+                                 'title': title, 'rid': rid}
+            else:
+                b['hits'] += 1
+        for b in best.values():
+            b['snippet'] = con.execute("SELECT snippet(fts, 0, '«', '»', '…', 14) FROM fts WHERE fts MATCH ? AND rowid = ?",
+                                       (fq, b.pop('rid'))).fetchone()[0]
     finally:
         con.close()
-    best, now = {}, time.time()
-    for path, source, session, ts, title, s, snip in rows:
-        age = _age_days(ts, path, now)
-        score = -s / (1 + age / 7.0)                       # relevance, gently decayed by age
-        b = best.get(session)
-        if b is None:
-            best[session] = {'score': score, 'hits': 1, 'path': path, 'source': source, 'ts': ts,
-                             'title': title, 'snippet': snip}
-        else:
-            b['hits'] += 1
-            if score > b['score']:
-                b.update(score=score, snippet=snip, ts=ts)
     ranked = sorted(best.values(), key=lambda b: b['score'] * (1 + 0.1 * min(b['hits'], 10)), reverse=True)
     return ranked[:n], last and float(last[0])
 
