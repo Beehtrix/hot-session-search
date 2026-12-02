@@ -285,17 +285,21 @@ def search(q, n=8):
                                  'title': title, 'rid': -nrid}
             else:
                 b['hits'] += 1
-        for session, b in list(best.items()):
+        # rank and cap to n first, so snippet() (one FTS MATCH each) runs only for the sessions returned
+        ranked = sorted(best.values(), key=lambda b: b['score'] * (1 + 0.1 * min(b['hits'], 10)), reverse=True)
+        out = []
+        for b in ranked:
+            if len(out) >= n:
+                break
             row = con.execute("SELECT snippet(fts, 0, '«', '»', '…', 14) FROM fts WHERE fts MATCH ? AND rowid = ?",
                               (fq, b.pop('rid'))).fetchone()
             if row is None:                              # not expected inside one transaction; skip, do not crash
-                del best[session]
                 continue
             b['snippet'] = row[0]
+            out.append(b)
     finally:
         con.close()
-    ranked = sorted(best.values(), key=lambda b: b['score'] * (1 + 0.1 * min(b['hits'], 10)), reverse=True)
-    return ranked[:n], last and float(last[0])
+    return out, last and float(last[0])
 
 
 @functools.lru_cache(maxsize=8192)

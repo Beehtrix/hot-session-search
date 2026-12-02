@@ -154,6 +154,25 @@ class TestUpgradeAndCrowding(HotmemCase):
         self.assertFalse(seen['deleted'])
         self.assertEqual(len(hits), 1)
 
+    def test_snippets_are_computed_only_for_returned_sessions(self):
+        for i in range(6):
+            self.write_session('s%d' % i, [('assistant', 'quokka note %d' % i)])
+        self.run_cli('ingest')
+        hotmem = self.load_hotmem()
+        statements = []
+        real = hotmem.connect
+
+        def traced():
+            con = real()
+            con.set_trace_callback(statements.append)
+            return con
+
+        hotmem.connect = traced
+        self.addCleanup(setattr, hotmem, 'connect', real)
+        hits, _ = hotmem.search('quokka', n=2)
+        self.assertEqual(len(hits), 2)
+        self.assertEqual(sum('snippet(' in s for s in statements), 2)
+
     def test_timestamps_of_chunks_are_parsed_once(self):
         big = ' '.join(['quokka'] * 3000)             # several chunks share one timestamp
         self.write_session('big', [('assistant', big)])
