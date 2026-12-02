@@ -120,6 +120,51 @@ class TestUpgradeAndCrowding(HotmemCase):
         self.run_cli('ingest')
         self.assertIn('recent details', self.run_cli('search', 'quokka'))
 
+    def load_hotmem(self):
+        os.environ.update(HOTMEM_DB=self.env['HOTMEM_DB'], HOTMEM_ROOTS=self.env['HOTMEM_ROOTS'])
+        self.addCleanup(lambda: [os.environ.pop(k, None) for k in ('HOTMEM_DB', 'HOTMEM_ROOTS')])
+        sys.path.insert(0, str(HERE))
+        self.addCleanup(sys.path.remove, str(HERE))
+        sys.modules.pop('hotmem', None)
+        return importlib.import_module('hotmem')
+
+    def test_snippets_are_read_in_the_candidate_snapshot(self):
+        import sqlite3
+        self.write_session('s', [('assistant', 'quokka note one'), ('assistant', 'quokka note two')])
+        self.run_cli('ingest')
+        hotmem = self.load_hotmem()
+        seen = {}
+        real = hotmem.heapq.nlargest
+
+        def between_candidates_and_snippets(*a, **kw):
+            other = sqlite3.connect(self.env['HOTMEM_DB'], timeout=0)
+            try:
+                other.execute('DELETE FROM rows')
+                other.commit()
+                seen['deleted'] = True
+            except sqlite3.OperationalError:
+                seen['deleted'] = False                  # the search still holds its read transaction
+            finally:
+                other.close()
+            return real(*a, **kw)
+
+        hotmem.heapq.nlargest = between_candidates_and_snippets
+        self.addCleanup(setattr, hotmem.heapq, 'nlargest', real)
+        hits, _ = hotmem.search('quokka')
+        self.assertFalse(seen['deleted'])
+        self.assertEqual(len(hits), 1)
+
+    def test_timestamps_of_chunks_are_parsed_once(self):
+        big = ' '.join(['quokka'] * 3000)             # several chunks share one timestamp
+        self.write_session('big', [('assistant', big)])
+        self.run_cli('ingest')
+        hotmem = self.load_hotmem()
+        hotmem._ts_epoch.cache_clear()
+        hotmem.search('quokka')
+        info = hotmem._ts_epoch.cache_info()
+        self.assertEqual(info.misses, 1)
+        self.assertGreater(info.hits, 1)
+
 
 if __name__ == '__main__':
     unittest.main()

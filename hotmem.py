@@ -21,6 +21,8 @@ sessions; it is an optional upgrade, not a precondition.
 Env: HOTMEM_DB (default ~/.hotmem/hotmem.db), HOTMEM_DAYS (default 14), HOTMEM_ROOTS (extra roots).
 License MIT. github.com/tonydzi
 """
+import functools
+import heapq
 import json
 import os
 import re
@@ -255,47 +257,64 @@ def search(q, n=8):
         fq = _fts_query(q)
         if not fq:
             return [], last and float(last[0])
-        # no snippet() here: it is costly, so it runs below only for the one row kept per session
-        cand = con.execute('''SELECT r.rid, r.path, r.source, r.session, r.ts, r.title, bm25(fts)
-                              FROM fts JOIN rows r ON r.rid = fts.rowid WHERE fts MATCH ?''', (fq,)).fetchall()
+        # one read transaction for the candidate query and the snippet lookups below, so a concurrent ingest()
+        # cannot delete a kept row in between
+        con.execute('BEGIN')
+        # no snippet() here: it is costly, so it runs below only for the one row kept per session. The rows are
+        # streamed: only the 10 best per session are held (the ranking counts no more hits than that)
         now = time.time()
-        scored = []
-        for rid, path, source, session, ts, title, s in cand:
-            scored.append((-s / (1 + _age_days(ts, path, now) / 7.0),     # relevance, gently decayed by age
-                           rid, path, source, session, ts, title))
-        scored.sort(key=lambda c: c[0], reverse=True)
-        # at most 10 rows per session (the ranking counts no more hits than that), chosen after the age decay, so a
-        # session with many long, chunked messages cannot fill the candidate limit and push other sessions out
-        best, per = {}, {}
-        for score, rid, path, source, session, ts, title in scored:
-            if len(per) and sum(per.values()) >= 400:
-                break
-            if per.get(session, 0) >= 10:
-                continue
-            per[session] = per.get(session, 0) + 1
+        top = {}                                        # session -> min-heap of its best (score, rid, ...) rows
+        for rid, path, source, session, ts, title, s in con.execute(
+                '''SELECT r.rid, r.path, r.source, r.session, r.ts, r.title, bm25(fts)
+                   FROM fts JOIN rows r ON r.rid = fts.rowid WHERE fts MATCH ?''', (fq,)):
+            score = -s / (1 + _age_days(ts, path, now) / 7.0)     # relevance, gently decayed by age
+            heap = top.setdefault(session, [])
+            item = (score, -rid, path, source, ts, title)
+            if len(heap) < 10:
+                heapq.heappush(heap, item)
+            elif item > heap[0]:
+                heapq.heapreplace(heap, item)
+        # the best 400 of those rows overall, so a session with many long, chunked messages cannot fill the
+        # candidate limit and push other sessions out
+        kept = heapq.nlargest(400, ((it, session) for session, heap in top.items() for it in heap))
+        best = {}
+        for (score, nrid, path, source, ts, title), session in kept:
             b = best.get(session)
             if b is None:
                 best[session] = {'score': score, 'hits': 1, 'path': path, 'source': source, 'ts': ts,
-                                 'title': title, 'rid': rid}
+                                 'title': title, 'rid': -nrid}
             else:
                 b['hits'] += 1
-        for b in best.values():
-            b['snippet'] = con.execute("SELECT snippet(fts, 0, '«', '»', '…', 14) FROM fts WHERE fts MATCH ? AND rowid = ?",
-                                       (fq, b.pop('rid'))).fetchone()[0]
+        for session, b in list(best.items()):
+            row = con.execute("SELECT snippet(fts, 0, '«', '»', '…', 14) FROM fts WHERE fts MATCH ? AND rowid = ?",
+                              (fq, b.pop('rid'))).fetchone()
+            if row is None:                              # not expected inside one transaction; skip, do not crash
+                del best[session]
+                continue
+            b['snippet'] = row[0]
     finally:
         con.close()
     ranked = sorted(best.values(), key=lambda b: b['score'] * (1 + 0.1 * min(b['hits'], 10)), reverse=True)
     return ranked[:n], last and float(last[0])
 
 
-def _age_days(ts, path, now):
+@functools.lru_cache(maxsize=8192)
+def _ts_epoch(ts):
+    """Epoch seconds of a stored timestamp, or None when it cannot be parsed. Chunks of one message share a ts."""
     try:
-        return max(0.0, (now - time.mktime(time.strptime(ts[:19], '%Y-%m-%dT%H:%M:%S'))) / 86400)
+        return time.mktime(time.strptime(ts[:19], '%Y-%m-%dT%H:%M:%S'))
     except (ValueError, TypeError):
-        try:
-            return (now - os.path.getmtime(path)) / 86400
-        except OSError:
-            return DAYS
+        return None
+
+
+def _age_days(ts, path, now):
+    epoch = _ts_epoch(ts)
+    if epoch is not None:
+        return max(0.0, (now - epoch) / 86400)
+    try:
+        return (now - os.path.getmtime(path)) / 86400
+    except OSError:
+        return DAYS
 
 
 def _fmt(hits, last):
