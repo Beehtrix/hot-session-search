@@ -178,6 +178,7 @@ def parse(path):
 
 def ingest(quiet=False):
     lock = Path(str(DB) + '.lock')
+    DB.parent.mkdir(parents=True, exist_ok=True)         # fresh install: the lock lives next to the index
     try:
         fd = os.open(str(lock), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
         os.close(fd)
@@ -188,8 +189,9 @@ def ingest(quiet=False):
         lock.unlink()
         return ingest(quiet)
     t0, cutoff = time.time(), time.time() - DAYS * 86400
-    con = connect()
+    con = None
     try:
+        con = connect()
         ver = con.execute("SELECT value FROM meta WHERE key='index_version'").fetchone()
         stale = ver is None or ver[0] != INDEX_VERSION       # indexed by an older parse(): re-read every file
         known = {p: (m, s) for p, m, s in con.execute('SELECT path, mtime, size FROM files')}
@@ -225,7 +227,8 @@ def ingest(quiet=False):
             print('ok: %d files in window, %d re-indexed, %.1fs' % (len(seen), changed, time.time() - t0))
         return 0
     finally:
-        con.close()
+        if con is not None:
+            con.close()
         lock.unlink(missing_ok=True)
 
 

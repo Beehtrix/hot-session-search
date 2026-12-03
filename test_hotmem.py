@@ -185,5 +185,17 @@ class TestUpgradeAndCrowding(HotmemCase):
         self.assertGreater(info.hits, 1)
 
 
+class TestFreshInstall(HotmemCase):
+    def test_ingest_creates_missing_index_directory(self):
+        # issue #1: HOTMEM_DB in a directory that does not exist yet
+        db = self.tmp / 'fresh' / 'nested' / 'hotmem.db'
+        self.env['HOTMEM_DB'] = str(db)
+        self.write_session('s1', [('user', 'hello zanzibar world')])
+        self.run_cli('ingest')
+        self.assertTrue(db.exists())
+        self.assertFalse(Path(str(db) + '.lock').exists())
+        self.assertIn('s1.jsonl', self.run_cli('search', 'zanzibar'))
+
+
 if __name__ == '__main__':
     unittest.main()
