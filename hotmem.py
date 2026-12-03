@@ -335,7 +335,7 @@ def _fmt(hits, last):
 def hook():
     """UserPromptSubmit hook. Searches once per session (first real prompt). Never breaks the prompt."""
     try:
-        data = json.load(sys.stdin)
+        data = json.loads(sys.stdin.buffer.read().decode('utf-8', errors='replace'))
         prompt, sid = (data.get('prompt') or '').strip(), data.get('session_id') or 'x'
         mark = DB.parent / 'seen' / re.sub(r'[^\w-]', '_', sid)
         if len(prompt) < 12 or prompt.startswith('/') or mark.exists():
@@ -365,7 +365,15 @@ def stats():
     return 0
 
 
+def _utf8_stdio():
+    """Pipes use the locale code page on Windows; agents and hooks exchange UTF-8."""
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, 'reconfigure'):
+            stream.reconfigure(encoding='utf-8', errors='replace')
+
+
 def main(argv):
+    _utf8_stdio()
     cmd = argv[1] if len(argv) > 1 else 'help'
     if cmd == 'ingest':
         return ingest()
