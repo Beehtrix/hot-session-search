@@ -21,6 +21,8 @@ sessions; it is an optional upgrade, not a precondition.
 Env: HOTMEM_DB (default ~/.hotmem/hotmem.db), HOTMEM_DAYS (default 14), HOTMEM_ROOTS (extra roots).
 License MIT. github.com/tonydzi
 """
+import functools
+import heapq
 import json
 import os
 import re
@@ -37,9 +39,11 @@ DEFAULT_ROOTS = [
     ('codex', HOME / '.codex' / 'sessions'),
     ('gemini', HOME / '.gemini' / 'tmp'),
 ]
-MAX_TEXT = 4000
+MAX_TEXT = 4000        # one index row holds at most this many characters
+MAX_CHUNKS = 10        # a message longer than MAX_TEXT * MAX_CHUNKS is cut there (see README, Honest limits)
 SECRET_RE = re.compile(r'(sk-[A-Za-z0-9_-]{16,}|ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16}'
                        r'|xox[bp]-[A-Za-z0-9-]{10,}|AIza[0-9A-Za-z_-]{30,})')
+INDEX_VERSION = '2'      # bump when parse() changes what is stored, so existing indexes are rebuilt
 SKIP_ROLES = {'system', 'developer', 'tool'}
 NOISE_PREFIXES = ('# AGENTS.md instructions', '<environment_context', '<user_instructions', '<permissions',
                   '<system-reminder', '<command-name>', '<local-command', 'Caveat: The messages below')
@@ -132,6 +136,22 @@ def _iter_objects(path):
                     yield m
 
 
+def _chunks(text):
+    """Split one long message into rows of at most MAX_TEXT characters, cut at a newline or space so
+    words stay whole. Everything past MAX_TEXT * MAX_CHUNKS is dropped."""
+    out = []
+    while text and len(out) < MAX_CHUNKS:
+        if len(text) <= MAX_TEXT:
+            out.append(text)
+            break
+        cut = max(text.rfind('\n', 0, MAX_TEXT + 1), text.rfind(' ', 0, MAX_TEXT + 1))
+        if cut < MAX_TEXT // 2:                              # no good break point: hard cut
+            cut = MAX_TEXT
+        out.append(text[:cut].rstrip())
+        text = text[cut:].lstrip()
+    return out
+
+
 def parse(path):
     out, title, session = [], '', ''
     for o in _iter_objects(path):
@@ -146,10 +166,11 @@ def parse(path):
             continue
         if text.lstrip().startswith(NOISE_PREFIXES):          # injected instructions, not the human
             continue
-        text = SECRET_RE.sub('[secret]', text.strip())[:MAX_TEXT]
+        text = SECRET_RE.sub('[secret]', text.strip())         # mask before splitting: a key cannot straddle a cut
         if role == 'user' and not title and not text.startswith('<'):
             title = text.splitlines()[0][:120]
-        out.append((role, text, ts))
+        for chunk in _chunks(text):
+            out.append((role, chunk, ts))
     return session or path.stem, title, out
 
 
@@ -169,6 +190,8 @@ def ingest(quiet=False):
     t0, cutoff = time.time(), time.time() - DAYS * 86400
     con = connect()
     try:
+        ver = con.execute("SELECT value FROM meta WHERE key='index_version'").fetchone()
+        stale = ver is None or ver[0] != INDEX_VERSION       # indexed by an older parse(): re-read every file
         known = {p: (m, s) for p, m, s in con.execute('SELECT path, mtime, size FROM files')}
         seen, changed = set(), 0
         for source, root in roots():
@@ -182,7 +205,7 @@ def ingest(quiet=False):
                     continue
                 key = str(path)
                 seen.add(key)
-                if known.get(key) == (st.st_mtime, st.st_size):
+                if not stale and known.get(key) == (st.st_mtime, st.st_size):
                     continue
                 session, title, msgs = parse(path)
                 _drop(con, key)
@@ -196,6 +219,7 @@ def ingest(quiet=False):
             _drop(con, key)
             con.execute('DELETE FROM files WHERE path=?', (key,))
         con.execute("INSERT OR REPLACE INTO meta VALUES('last_ingest', ?)", (str(time.time()),))
+        con.execute("INSERT OR REPLACE INTO meta VALUES('index_version', ?)", (INDEX_VERSION,))
         con.commit()
         if not quiet:
             print('ok: %d files in window, %d re-indexed, %.1fs' % (len(seen), changed, time.time() - t0))
@@ -233,36 +257,68 @@ def search(q, n=8):
         fq = _fts_query(q)
         if not fq:
             return [], last and float(last[0])
-        rows = con.execute('''SELECT r.path, r.source, r.session, r.ts, r.title, bm25(fts) AS s,
-                                     snippet(fts, 0, '«', '»', '…', 14)
-                              FROM fts JOIN rows r ON r.rid = fts.rowid
-                              WHERE fts MATCH ? ORDER BY s LIMIT 400''', (fq,)).fetchall()
+        # one read transaction for the candidate query and the snippet lookups below, so a concurrent ingest()
+        # cannot delete a kept row in between
+        con.execute('BEGIN')
+        # no snippet() here: it is costly, so it runs below only for the one row kept per session. The rows are
+        # streamed: only the 10 best per session are held (the ranking counts no more hits than that)
+        now = time.time()
+        top = {}                                        # session -> min-heap of its best (score, rid, ...) rows
+        for rid, path, source, session, ts, title, s in con.execute(
+                '''SELECT r.rid, r.path, r.source, r.session, r.ts, r.title, bm25(fts)
+                   FROM fts JOIN rows r ON r.rid = fts.rowid WHERE fts MATCH ?''', (fq,)):
+            score = -s / (1 + _age_days(ts, path, now) / 7.0)     # relevance, gently decayed by age
+            heap = top.setdefault(session, [])
+            item = (score, -rid, path, source, ts, title)
+            if len(heap) < 10:
+                heapq.heappush(heap, item)
+            elif item > heap[0]:
+                heapq.heapreplace(heap, item)
+        # the best 400 of those rows overall, so a session with many long, chunked messages cannot fill the
+        # candidate limit and push other sessions out
+        kept = heapq.nlargest(400, ((it, session) for session, heap in top.items() for it in heap))
+        best = {}
+        for (score, nrid, path, source, ts, title), session in kept:
+            b = best.get(session)
+            if b is None:
+                best[session] = {'score': score, 'hits': 1, 'path': path, 'source': source, 'ts': ts,
+                                 'title': title, 'rid': -nrid}
+            else:
+                b['hits'] += 1
+        # rank and cap to n first, so snippet() (one FTS MATCH each) runs only for the sessions returned
+        ranked = sorted(best.values(), key=lambda b: b['score'] * (1 + 0.1 * min(b['hits'], 10)), reverse=True)
+        out = []
+        for b in ranked:
+            if len(out) >= n:
+                break
+            row = con.execute("SELECT snippet(fts, 0, '«', '»', '…', 14) FROM fts WHERE fts MATCH ? AND rowid = ?",
+                              (fq, b.pop('rid'))).fetchone()
+            if row is None:                              # not expected inside one transaction; skip, do not crash
+                continue
+            b['snippet'] = row[0]
+            out.append(b)
     finally:
         con.close()
-    best, now = {}, time.time()
-    for path, source, session, ts, title, s, snip in rows:
-        age = _age_days(ts, path, now)
-        score = -s / (1 + age / 7.0)                       # relevance, gently decayed by age
-        b = best.get(session)
-        if b is None:
-            best[session] = {'score': score, 'hits': 1, 'path': path, 'source': source, 'ts': ts,
-                             'title': title, 'snippet': snip}
-        else:
-            b['hits'] += 1
-            if score > b['score']:
-                b.update(score=score, snippet=snip, ts=ts)
-    ranked = sorted(best.values(), key=lambda b: b['score'] * (1 + 0.1 * min(b['hits'], 10)), reverse=True)
-    return ranked[:n], last and float(last[0])
+    return out, last and float(last[0])
+
+
+@functools.lru_cache(maxsize=8192)
+def _ts_epoch(ts):
+    """Epoch seconds of a stored timestamp, or None when it cannot be parsed. Chunks of one message share a ts."""
+    try:
+        return time.mktime(time.strptime(ts[:19], '%Y-%m-%dT%H:%M:%S'))
+    except (ValueError, TypeError):
+        return None
 
 
 def _age_days(ts, path, now):
+    epoch = _ts_epoch(ts)
+    if epoch is not None:
+        return max(0.0, (now - epoch) / 86400)
     try:
-        return max(0.0, (now - time.mktime(time.strptime(ts[:19], '%Y-%m-%dT%H:%M:%S'))) / 86400)
-    except (ValueError, TypeError):
-        try:
-            return (now - os.path.getmtime(path)) / 86400
-        except OSError:
-            return DAYS
+        return (now - os.path.getmtime(path)) / 86400
+    except OSError:
+        return DAYS
 
 
 def _fmt(hits, last):
