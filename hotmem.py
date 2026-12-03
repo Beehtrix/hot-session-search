@@ -237,15 +237,18 @@ def _drop(con, key):
 
 # ---------- search ----------
 
+STOPWORDS = frozenset(
+    'the and for with this that from have has had was were are not but you your what when where which who how '
+    'can will would should could about into over than then there their them they its our out all any use using '
+    'как что это для или при так его она они мне вот уже был все еще если когда чтобы'.split())
+
+
 def _fts_query(q):
-    """Words -> prefix terms. Long words are cut to 5 letters: a crude stemmer that catches word forms
+    """Words -> prefix terms. Stopwords are skipped, unless the query has nothing else. Long words are cut to 5 letters: a crude stemmer that catches word forms
     in Russian and other inflected languages (памяти/память, sessions/session)."""
-    terms = []
-    for w in re.findall(r'\w+', q.lower()):
-        if len(w) < 3:
-            continue
-        terms.append('"%s"*' % (w[:5] if len(w) > 6 else w))
-    return ' OR '.join(terms)
+    words = [w for w in re.findall(r'\w+', q.lower()) if len(w) >= 3]
+    words = [w for w in words if w not in STOPWORDS] or words
+    return ' OR '.join('"%s"*' % (w[:5] if len(w) > 6 else w) for w in words)
 
 
 def search(q, n=8):
