@@ -25,7 +25,7 @@ class StopwordSearchTest(unittest.TestCase):
         write_session(tmp / 'roots', 'kube', 'how do we deploy the kubernetes cluster with CI', now)
         write_session(tmp / 'roots', 'form', 'please fix the contact form validation', now)
         self.env = dict(os.environ, HOTMEM_DB=str(tmp / 'db' / 'hotmem.db'), HOTMEM_ROOTS=str(tmp / 'roots'),
-                        HOME=str(tmp))
+                        HOME=str(tmp), USERPROFILE=str(tmp))
         self.run_cli('ingest')
 
     def tearDown(self):
