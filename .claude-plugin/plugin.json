@@ -1,0 +1,22 @@
+{
+  "name": "hot-session-search",
+  "version": "1.0.0",
+  "description": "Search the last 14 days of all your coding-agent sessions (Claude Code, Codex, Gemini CLI) in one place: one Python file, stdlib + SQLite FTS5, no LLM, no server.",
+  "author": {
+    "name": "Anton Dziatkovskii / Palo Alto AI Research Lab",
+    "url": "https://github.com/tonydzi"
+  },
+  "homepage": "https://github.com/tonydzi/hot-session-search",
+  "repository": "https://github.com/tonydzi/hot-session-search",
+  "license": "MIT",
+  "keywords": [
+    "claude-code",
+    "codex",
+    "agent-memory",
+    "sqlite-fts5",
+    "agent-skills"
+  ],
+  "skills": [
+    "./"
+  ]
+}

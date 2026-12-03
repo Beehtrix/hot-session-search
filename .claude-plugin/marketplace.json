@@ -1,0 +1,19 @@
+{
+  "name": "hot-session-search",
+  "description": "Recall before you rebuild: keyword search over the last 14 days of every agent session on your disk.",
+  "owner": {
+    "name": "Anton Dziatkovskii / Palo Alto AI Research Lab",
+    "url": "https://github.com/tonydzi"
+  },
+  "plugins": [
+    {
+      "name": "hot-session-search",
+      "source": "./",
+      "description": "Search the last 14 days of all your coding-agent sessions (Claude Code, Codex, Gemini CLI) in one place: one Python file, stdlib + SQLite FTS5, no LLM, no server.",
+      "version": "1.0.0",
+      "author": {
+        "name": "Anton Dziatkovskii / Palo Alto AI Research Lab"
+      }
+    }
+  ]
+}

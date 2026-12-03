@@ -25,6 +25,17 @@ python3 ~/.claude/skills/hot-session-search/hotmem.py ingest
 python3 ~/.claude/skills/hot-session-search/hotmem.py search "something you worked on this week"
 ```
 
+Or install it as a Claude Code plugin or an agent skill:
+
+```bash
+/plugin marketplace add tonydzi/hot-session-search
+/plugin install hot-session-search@hot-session-search
+# or, for any agent that reads skills folders:
+npx skills add tonydzi/hot-session-search
+```
+
+With the plugin or `npx skills`, `hotmem.py` sits next to `SKILL.md` in the installed folder; use that path in the cron and hook lines below.
+
 Cloning into `~/.claude/skills/` also makes it a Claude Code skill (`SKILL.md`): the agent will search past sessions when you say "recall" or "did we already do this". For Codex, Cursor or other agents, point them at the same folder or add one line to `AGENTS.md`: *"Before building, run `python3 <path>/hotmem.py search "<topic>"` and read the top hits."*
 
 ## Keep it fresh (every 2 hours)

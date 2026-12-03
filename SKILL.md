@@ -13,6 +13,8 @@ One local index over every agent session from the last 14 days. No LLM, no serve
 - A new session starts and the topic may have been worked on in another tool (Codex, Gemini, another machine).
 
 ## How
+(Paths below assume the clone in `~/.claude/skills/`. Installed as a plugin or via `npx skills`, `hotmem.py` is in the same folder as this SKILL.md: use that folder instead.)
+
 1. Refresh the index (fast, incremental):
    `python3 ~/.claude/skills/hot-session-search/hotmem.py ingest`
 2. Search with the user's own words (2 to 6 meaningful words work best):
